@@ -1,3 +1,4 @@
+from netbox_agent.config import config
 from netbox_agent.misc import is_tool
 import subprocess
 import logging
@@ -165,13 +166,39 @@ class LSHW:
             )
 
     def find_gpus(self, obj):
-        if "product" in obj:
-            infos = {
-                "product": obj.get("product", "Unknown GPU"),
-                "vendor": obj.get("vendor", "Unknown"),
-                "description": obj.get("description", ""),
-            }
-            self.gpus.append(infos)
+        if "product" not in obj:
+            return
+
+        # Skip SR-IOV Virtual Functions and mediated devices (vGPUs) by default
+        if not config.inventory_include_virtual_gpus:
+            # Mediated devices have businfo like "mdev@..."
+            businfo = obj.get("businfo", "")
+            if businfo.startswith("mdev@"):
+                return
+
+            # SR-IOV VFs and vGPUs are typically not at PCI function 0
+            # Physical GPUs are at function 0 (e.g., pci@0000:4a:00.0)
+            # VFs/vGPUs are at higher functions (e.g., pci@0000:4a:00.4)
+            # Check if businfo ends with .0 (physical) or other function number (virtual)
+            if businfo.startswith("pci@"):
+                # Extract the function number from businfo like "pci@0000:4a:00.4"
+                # The last character after the final dot is the function number
+                parts = businfo.rsplit(".", 1)
+                if len(parts) == 2 and parts[1] != "0":
+                    return
+
+            # Also check physid - VFs often have physid like "0.4" (with a dot)
+            # while physical devices have simple physid like "0"
+            physid = obj.get("physid", "")
+            if "." in physid:
+                return
+
+        infos = {
+            "product": obj.get("product", "Unknown GPU"),
+            "vendor": obj.get("vendor", "Unknown"),
+            "description": obj.get("description", ""),
+        }
+        self.gpus.append(infos)
 
     def walk_bridge(self, obj):
         if "children" not in obj:

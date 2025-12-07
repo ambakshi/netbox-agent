@@ -51,3 +51,7 @@ rack_location:
 #   regex: '.*-(\d+)'
 
 inventory: true
+
+# By default, SR-IOV Virtual Functions and mediated devices (vGPUs) are
+# excluded from GPU inventory. Set this to true to include them.
+# inventory_include_virtual_gpus: true

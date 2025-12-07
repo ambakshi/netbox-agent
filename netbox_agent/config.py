@@ -146,6 +146,11 @@ def get_config():
         "--force-disk-refresh", action="store_true", help="Forces disks detection reprocessing"
     )
     p.add_argument("--dump-disks-map", help="File path to dump physical/virtual disks map")
+    p.add_argument(
+        "--inventory-include-virtual-gpus",
+        action="store_true",
+        help="Include SR-IOV Virtual Functions and mediated devices (vGPUs) in GPU inventory",
+    )
 
     options = p.parse_args()
     return options
