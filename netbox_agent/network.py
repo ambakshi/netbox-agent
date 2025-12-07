@@ -292,19 +292,30 @@ class Network(object):
 
     def update_interface_macs(self, nic, macs):
         nb_macs = list(self.nb_net.mac_addresses.filter(interface_id=nic.id))
-        # Clean
+        # Clean extra MACs - convert to string for comparison as newer pynetbox
+        # returns MAC address objects instead of strings
         for nb_mac in nb_macs:
-            if nb_mac.mac_address not in macs:
+            if str(nb_mac.mac_address) not in macs:
                 logging.debug("Deleting extra MAC {mac} from {nic}".format(mac=nb_mac, nic=nic))
                 nb_mac.delete()
-        # Add missing
+        # Add missing MACs
+        existing_mac_strs = {str(nb_mac.mac_address) for nb_mac in nb_macs}
         for mac in macs:
-            if mac not in {nb_mac.mac_address for nb_mac in nb_macs}:
+            if mac not in existing_mac_strs:
+                # Check if MAC already exists globally (e.g., shared across bond
+                # interfaces where bond and slaves often have the same MAC)
+                existing_mac = self.nb_net.mac_addresses.get(mac_address=mac)
+                if existing_mac:
+                    logging.debug(
+                        "MAC {mac} already exists (assigned to another interface), "
+                        "skipping for {nic}".format(mac=mac, nic=nic)
+                    )
+                    continue
                 logging.debug("Adding MAC {mac} to {nic}".format(mac=mac, nic=nic))
                 self.nb_net.mac_addresses.create(
                     {
                         "mac_address": mac,
-                        "assigned_object_type": "dcim.interface",
+                        "assigned_object_type": self.assigned_object_type,
                         "assigned_object_id": nic.id,
                     }
                 )
@@ -467,7 +478,9 @@ class Network(object):
                         "%s: MAC not available while trying to use it as the NIC identifier",
                         nic.name,
                     )
-                return nic.mac_address
+                # Convert to string for comparison as newer pynetbox returns
+                # MAC address objects instead of strings
+                return str(nic.mac_address) if nic.mac_address else None
             return nic.name
 
     def create_or_update_netbox_network_cards(self):
@@ -542,7 +555,10 @@ class Network(object):
                 if nic["mac"]:
                     self.update_interface_macs(interface, [nic["mac"]])
 
-            if nic["mac"] and nic["mac"] != interface.mac_address:
+            # Convert interface.mac_address to string for comparison as newer
+            # pynetbox returns MAC address objects instead of strings
+            current_mac = str(interface.mac_address) if interface.mac_address else None
+            if nic["mac"] and nic["mac"] != current_mac:
                 logging.info(
                     "Updating interface {interface} mac to: {mac}".format(
                         interface=interface, mac=nic["mac"]
