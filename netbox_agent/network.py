@@ -291,7 +291,13 @@ class Network(object):
         return update, interface
 
     def update_interface_macs(self, nic, macs):
+        """
+        Update MAC address objects for an interface.
+        Returns the MAC address object for the first MAC in the list (if any),
+        which can be used as the primary MAC address.
+        """
         nb_macs = list(self.nb_net.mac_addresses.filter(interface_id=nic.id))
+        primary_mac_obj = None
         # Clean
         for nb_mac in nb_macs:
             if nb_mac.mac_address not in macs:
@@ -299,15 +305,22 @@ class Network(object):
                 nb_mac.delete()
         # Add missing
         for mac in macs:
-            if mac not in {nb_mac.mac_address for nb_mac in nb_macs}:
+            existing = next((m for m in nb_macs if m.mac_address == mac), None)
+            if existing:
+                if mac == macs[0]:
+                    primary_mac_obj = existing
+            else:
                 logging.debug("Adding MAC {mac} to {nic}".format(mac=mac, nic=nic))
-                self.nb_net.mac_addresses.create(
+                new_mac = self.nb_net.mac_addresses.create(
                     {
                         "mac_address": mac,
                         "assigned_object_type": "dcim.interface",
                         "assigned_object_id": nic.id,
                     }
                 )
+                if mac == macs[0]:
+                    primary_mac_obj = new_mac
+        return primary_mac_obj
 
     def create_netbox_nic(self, nic, mgmt=False):
         # TODO: add Optic Vendor, PN and Serial
@@ -537,10 +550,11 @@ class Network(object):
                 interface.name = nic["name"]
                 nic_update += 1
 
+            primary_mac_obj = None
             if version.parse(nb.version) >= version.parse("4.2"):
-                # Create MAC objects
+                # Create MAC objects and get the primary MAC object
                 if nic["mac"]:
-                    self.update_interface_macs(interface, [nic["mac"]])
+                    primary_mac_obj = self.update_interface_macs(interface, [nic["mac"]])
 
             if nic["mac"] and nic["mac"] != interface.mac_address:
                 logging.info(
@@ -550,6 +564,9 @@ class Network(object):
                 )
                 if version.parse(nb.version) < version.parse("4.2"):
                     interface.mac_address = nic["mac"]
+                elif primary_mac_obj:
+                    # Use the MAC object ID to avoid ambiguity with shared MACs (e.g., bonded interfaces)
+                    interface.primary_mac_address = primary_mac_obj.id
                 else:
                     interface.primary_mac_address = {"mac_address": nic["mac"]}
                 nic_update += 1
