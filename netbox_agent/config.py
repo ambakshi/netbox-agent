@@ -129,7 +129,7 @@ def get_config():
     p.add_argument(
         "--network.primary_mac",
         choices=("permanent", "temp"),
-        default="temp",
+        default="permanent",
         help="Which MAC address to use as primary. Permanent requires ethtool and fallbacks to temporary",
     )
     p.add_argument(

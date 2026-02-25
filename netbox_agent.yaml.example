@@ -7,6 +7,8 @@ netbox:
 network:
   ignore_interfaces: "(dummy.*|docker.*)"
   ignore_ips: (127\.0\.0\..*)
+  # use permanent (burned-in) NIC MACs when available
+  primary_mac: permanent
   # enable auto-cabling
   lldp: true
 

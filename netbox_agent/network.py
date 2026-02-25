@@ -5,6 +5,7 @@ from itertools import chain, islice
 from pathlib import Path
 
 import netifaces
+import pynetbox
 from netaddr import IPAddress
 from packaging import version
 
@@ -45,6 +46,35 @@ class Network(object):
 
     def get_network_type():
         return NotImplementedError
+
+    @staticmethod
+    def _is_duplicate_mac_error(error):
+        def to_strings(value):
+            if isinstance(value, dict):
+                ret = []
+                for nested in value.values():
+                    ret.extend(to_strings(nested))
+                return ret
+            if isinstance(value, (list, tuple, set)):
+                ret = []
+                for nested in value:
+                    ret.extend(to_strings(nested))
+                return ret
+            if value is None:
+                return []
+            return [str(value)]
+
+        error_messages = to_strings(getattr(error, "error", None))
+        error_messages.append(str(error))
+        all_errors = " ".join(error_messages).lower()
+
+        duplicate_markers = (
+            "must be unique",
+            "already exists",
+            "duplicate",
+            "unique set",
+        )
+        return "mac" in all_errors and any(marker in all_errors for marker in duplicate_markers)
 
     def scan(self):
         nics = []
@@ -350,7 +380,21 @@ class Network(object):
         if nic.get("ethtool") and nic["ethtool"].get("link") == "no":
             params["enabled"] = False
 
-        interface = self.nb_net.interfaces.create(**params)
+        created_without_mac = False
+        try:
+            interface = self.nb_net.interfaces.create(**params)
+        except pynetbox.core.query.RequestError as error:
+            if "mac_address" in params and self._is_duplicate_mac_error(error):
+                logging.warning(
+                    "Duplicate MAC %s for interface %s, retrying NIC creation without MAC",
+                    nic["mac"],
+                    nic["name"],
+                )
+                created_without_mac = True
+                params.pop("mac_address", None)
+                interface = self.nb_net.interfaces.create(**params)
+            else:
+                raise
 
         if nic["vlan"]:
             nb_vlan = self.get_or_create_vlan(nic["vlan"])
@@ -380,7 +424,7 @@ class Network(object):
                 )
                 if nic_update:
                     interface.save()
-        return interface
+        return interface, created_without_mac
 
     def create_or_update_netbox_ip_on_interface(self, ip, interface):
         """
@@ -529,12 +573,13 @@ class Network(object):
         # update each nic
         for nic in self.nics:
             interface = self.get_netbox_network_card(nic)
+            created_without_mac = False
 
             if not interface:
                 logging.info(
                     "Interface {nic} not found, creating..".format(nic=self._nic_identifier(nic))
                 )
-                interface = self.create_netbox_nic(nic)
+                interface, created_without_mac = self.create_netbox_nic(nic)
 
             nic_update = 0
 
@@ -551,12 +596,24 @@ class Network(object):
                 nic_update += 1
 
             primary_mac_obj = None
+            skip_mac_update = created_without_mac
             if version.parse(nb.version) >= version.parse("4.2"):
                 # Create MAC objects and get the primary MAC object
-                if nic["mac"]:
-                    primary_mac_obj = self.update_interface_macs(interface, [nic["mac"]])
+                if nic["mac"] and not skip_mac_update:
+                    try:
+                        primary_mac_obj = self.update_interface_macs(interface, [nic["mac"]])
+                    except pynetbox.core.query.RequestError as error:
+                        if self._is_duplicate_mac_error(error):
+                            logging.warning(
+                                "Duplicate MAC %s on interface %s, skipping MAC update",
+                                nic["mac"],
+                                nic["name"],
+                            )
+                            skip_mac_update = True
+                        else:
+                            raise
 
-            if nic["mac"] and nic["mac"] != interface.mac_address:
+            if nic["mac"] and nic["mac"] != interface.mac_address and not skip_mac_update:
                 logging.info(
                     "Updating interface {interface} mac to: {mac}".format(
                         interface=interface, mac=nic["mac"]
@@ -626,7 +683,21 @@ class Network(object):
                 for ip in nic["ip"]:
                     self.create_or_update_netbox_ip_on_interface(ip, interface)
             if nic_update > 0:
-                interface.save()
+                try:
+                    interface.save()
+                except pynetbox.core.query.RequestError as error:
+                    if not self._is_duplicate_mac_error(error):
+                        raise
+                    logging.warning(
+                        "Duplicate MAC %s while saving interface %s, retrying without MAC",
+                        nic["mac"],
+                        nic["name"],
+                    )
+                    if version.parse(nb.version) < version.parse("4.2"):
+                        interface.mac_address = None
+                    else:
+                        interface.primary_mac_address = None
+                    interface.save()
 
         self._set_bonding_interfaces()
         logging.debug("Finished updating NIC!")

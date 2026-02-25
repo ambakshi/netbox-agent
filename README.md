@@ -103,6 +103,9 @@ network:
   ignore_interfaces: "(dummy.*|docker.*)"
   # Regex to ignore IP addresses
   ignore_ips: (127\.0\.0\..*)
+  # Use permanent (burned-in) NIC MACs when available
+  # set to `temp` to use the currently active MAC instead
+  primary_mac: permanent
   # enable auto-cabling by parsing LLDP answers
   lldp: true
 
